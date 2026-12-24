@@ -35,6 +35,8 @@ function showDetail() {
   });
   const info = node('div','','stage');
   info.append(node('b',labels[stage]),node('p',values[stage]));
+  const practice = node('a','测这个知识点 →','cta');
+  practice.href='diagnose/?topic='+encodeURIComponent(id);
   const sample = node('div','','sample');
   sample.append(node('h4','衔接练习与复查'),node('p',task));
   const comparison = node('details','');
@@ -42,7 +44,7 @@ function showDetail() {
   const list = node('dl','');
   labels.forEach((label,i) => list.append(node('dt',label),node('dd',values[i])));
   comparison.append(list);
-  panel.append(node('div',sub+' · '+id+' · '+relation,'meta'),node('h3',title),links,info,node('p','目标定位  '+target,'meta'),comparison,sample);
+  panel.append(node('div',sub+' · '+id+' · '+relation,'meta'),node('h3',title),links,info,node('p','目标定位  '+target,'meta'),practice,comparison,sample);
 }
 function render() {
   $('filters').replaceChildren(...['全部','数学','物理','化学','英语'].map(sub =>
@@ -80,6 +82,8 @@ function showIntake(index, focusButton = false) {
   $('intake-detail').replaceChildren(node('h3',title),node('b','先核对'),node('p',check),node('b','怎么接与怎么复查'),node('p',action),node('b','查看对应知识点'),sampleList);
 }
 showIntake(0);
+const deepLink = new URLSearchParams(location.search).get('topic');
+if (deepLink) selected = rows.find(r=>r[0]===deepLink) || null;
 sources.forEach(([title,url,note]) => {
   const li = node('li','');
   const a = node('a',title);

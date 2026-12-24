@@ -1,21 +1,166 @@
-'use strict';
-const $=id=>document.getElementById(id);
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let data, nodes, selected, session=null;
-const key='ncukBridgeDiagnosis.v1';
-const ancestors=(id,seen=new Set())=>{for(const p of nodes.get(id).prerequisite_ids||[])if(!seen.has(p)&&nodes.has(p)){seen.add(p);ancestors(p,seen)}return seen};
-const cardFor=id=>data.cards.find(c=>c.concept_ids.includes(id)&&c.data?.diagnostic_task);
-function grade(id){const c=nodes.get(id);return c?.title_zh||id}
-function load(){try{return JSON.parse(localStorage.getItem(key))}catch{return null}}
-function save(){try{localStorage.setItem(key,JSON.stringify(session))}catch{}}
-function options(){const subjects=[...new Set(data.concepts.flatMap(c=>c.subjects))];$('subject').innerHTML='<option value="">全部学科</option>'+subjects.map(s=>`<option>${esc(s)}</option>`).join('')}
-function list(){const q=$('search').value.trim().toLowerCase(),sub=$('subject').value;let arr=data.concepts.filter(c=>(!sub||c.subjects.includes(sub))&&(!q||[c.id,c.title_zh,c.title_en,...c.aliases].some(v=>String(v).toLowerCase().includes(q))));$('count').textContent=`${arr.length} 个知识点 / 主题组`; $('list').innerHTML=arr.map(c=>`<button class="item ${c.id===selected?'active':''}" data-id="${esc(c.id)}">${esc(c.title_zh)}<small>${esc(c.id)} · ${esc(c.title_en)}</small></button>`).join('');$('list').querySelectorAll('[data-id]').forEach(b=>b.onclick=()=>select(b.dataset.id));}
-function select(id){selected=id;const c=nodes.get(id),parents=c.prerequisite_ids||[];const children=data.concepts.filter(x=>x.prerequisite_ids.includes(id));$('detail').innerHTML=`<article class="card"><div class="chips"><span>${esc(c.subject)}</span><span>${esc(c.id)}</span><span>${cardFor(id)?'有原创练习':'暂无专属题卡'}</span></div><h2>${esc(c.title_zh)}</h2><p>${esc(c.title_en)}</p><p>${esc(c.definition)}</p><p><b>直接先修：</b>${parents.length?parents.map(grade).map(esc).join('、'):'本图中无已标先修'}</p><p><b>后续依赖：</b>${children.length?children.map(x=>esc(x.title_zh)).join('、'):'本图中无已标后续'}</p><div class="actions"><button class="primary" id="start">从此处诊断</button></div></article>`;$('start').onclick=()=>start(id);draw(id);list();}
-function draw(id){const anc=[...ancestors(id)],c=nodes.get(id),show=[...anc,id];const levels=new Map();function depth(n){if(levels.has(n))return levels.get(n);let d=Math.max(0,...(nodes.get(n).prerequisite_ids||[]).filter(p=>show.includes(p)).map(p=>depth(p)+1));levels.set(n,d);return d}show.forEach(depth);const buckets={};show.forEach(n=>(buckets[levels.get(n)]??=[]).push(n));const cols=Object.keys(buckets).sort((a,b)=>a-b),width=Math.max(660,Math.max(...Object.values(buckets).map(x=>x.length))*185),height=cols.length*120+30;let xy={};cols.forEach((col,i)=>buckets[col].forEach((n,j)=>{xy[n]={x:110+j*185,y:65+i*120}}));const lines=show.flatMap(n=>(nodes.get(n).prerequisite_ids||[]).filter(p=>xy[p]).map(p=>`<path d="M${xy[p].x} ${xy[p].y+24} L${xy[n].x} ${xy[n].y-24}" stroke="#93b8b4" stroke-width="2" marker-end="url(#arrow)"/>`));const boxes=show.map(n=>`<g data-node="${esc(n)}" tabindex="0" role="button"><rect x="${xy[n].x-83}" y="${xy[n].y-24}" width="166" height="48" rx="9" fill="${n===id?'#006c67':'#e7f4f1'}" stroke="#8bbfba"/><text x="${xy[n].x}" y="${xy[n].y+5}" text-anchor="middle" fill="${n===id?'white':'#183549'}" font-size="13">${esc(grade(n).slice(0,10))}</text></g>`);$('graph').innerHTML=`<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-label="先修知识图"><defs><marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8" fill="none" stroke="#93b8b4"/></marker></defs>${lines.join('')}${boxes.join('')}</svg>`;$('graph').querySelectorAll('[data-node]').forEach(el=>{el.onclick=()=>select(el.dataset.node);el.onkeydown=e=>{if(e.key==='Enter')select(el.dataset.node)}})}
-function start(id){session={target:id,current:id,round:0,results:{},pending:[],done:false};save();renderSession()}
-function takePending(){let id;while((id=session.pending.shift()))if(!session.results[id])return id;return null}
-function next(){const s=session,id=s.current,c=nodes.get(id),parents=c.prerequisite_ids||[];for(const p of parents)if(!s.results[p]&&!s.pending.includes(p))s.pending.push(p);s.current=takePending();s.round=0;s.done=!s.current;save();renderSession()}
-function mark(status){const s=session,id=s.current;if(status==='weak'&&s.round===0&&cardFor(id)?.data?.practice_task){s.round=1;save();renderSession();return}if(status==='mastered'&&s.round===1)status='uncertain';s.results[id]=status;if(status==='mastered'){for(const a of ancestors(id))if(!s.results[a])s.results[a]='skipped'}if(status==='weak')next();else{s.current=takePending();s.round=0;s.done=!s.current;save();renderSession()}}
-function order(ids){const set=new Set(ids),out=[],seen=new Set();function visit(id){if(seen.has(id))return;seen.add(id);for(const p of nodes.get(id).prerequisite_ids||[])if(set.has(p))visit(p);out.push(id)}ids.forEach(visit);return out}
-function renderSession(){const s=session;if(!s){$('diagnosis').innerHTML='<article class="card">选择知识点后开始。</article>';return}if(s.done){const weak=Object.keys(s.results).filter(id=>s.results[id]==='weak'),uncertain=Object.keys(s.results).filter(id=>s.results[id]==='uncertain'),roots=weak.filter(id=>!(nodes.get(id).prerequisite_ids||[]).some(p=>weak.includes(p))),path=order([...new Set([...weak,...uncertain])]);$('diagnosis').innerHTML=`<article class="card"><h3>诊断结果 · ${esc(grade(s.target))}</h3><p>薄弱 ${weak.length} 项；不稳 ${uncertain.length} 项；因目标掌握而跳过 ${Object.values(s.results).filter(v=>v==='skipped').length} 项。</p><p><b>本次追溯到的根因候选：</b>${roots.length?roots.map(grade).map(esc).join('、'):'未检出薄弱先修点'}</p><p><b>建议复习顺序：</b></p><ol class="path">${path.map(id=>`<li><button data-go="${esc(id)}">${esc(grade(id))}</button> <small>${esc(s.results[id])}</small></li>`).join('')}</ol><p class="muted">根因仅指本次练习和自评沿本图回溯的最低薄弱点，须经教师复核。</p><button id="again">重新诊断</button></article>`;$('again').onclick=()=>start(s.target);$('diagnosis').querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>select(b.dataset.go));return}const id=s.current,c=nodes.get(id),card=cardFor(id),d=card?.data,q=s.round===1?d?.practice_task:d?.diagnostic_task,solution=s.round===1?d?.practice_solution:d?.diagnostic_solution;$('diagnosis').innerHTML=`<article class="card"><p class="status">正在核对 ${esc(c.title_zh)} · ${Object.keys(s.results).length+1} 项</p><p>${q?esc(q):`请结合“${esc(c.title_zh)}”的课程要求，独立说明核心概念、应用条件，并举一个例子。此点暂无专属题卡。`}</p><textarea id="response" aria-label="作答草稿" placeholder="可在此写下自己的思路；内容不会上传"></textarea><div class="actions"><button id="reveal">查看${solution?'参考答案':'核对提示'}</button></div><div id="solution" class="answer" hidden>${esc(solution||c.definition||'请教师核对。')}</div><div class="actions"><button id="mastered">能独立完成</button><button id="uncertain">有提示才会 / 不稳</button><button id="weak">暂不会 / 答错</button></div><p class="muted">首题答错且有第二道练习时先做确认题；第二题答对记为“不稳”，仍答错再回溯先修。无第二题时仅记录本次自评。</p></article>`;$('reveal').onclick=()=>{$('solution').hidden=false};$('mastered').onclick=()=>mark('mastered');$('uncertain').onclick=()=>mark(s.round===1?'uncertain':'uncertain');$('weak').onclick=()=>mark('weak')}
-Promise.resolve(window.NCUK_GRAPH).then(d=>{data=d;nodes=new Map(d.concepts.map(c=>[c.id,c]));options();$('search').oninput=list;$('subject').onchange=list;select(d.concepts[0].id);const saved=load();if(saved?.target&&nodes.has(saved.target)){session=saved;renderSession()}else renderSession()}).catch(e=>{$('diagnosis').textContent='图谱读取失败：'+e.message});
+'use strict'
+;(async function(){
+const $=s=>document.querySelector(s), app=$('#app'), nc=!!window.NCUK_GRAPH
+const E=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+const get=async s=>{const r=await fetch(s);if(!r.ok)throw Error(s);return r.json()}
+const [atlas,bank,papers]=nc?[window.NCUK_GRAPH,window.bridgeBank,[]]:await Promise.all([
+  get('../data/atlas.json'),Promise.all(['math','humanities','science'].map(x=>get(x+'.json'))).then(a=>Object.assign({},...a)),get('papers.json')
+])
+const nodes=new Map(atlas.concepts.map(n=>[n.id,n])),title=id=>nodes.get(id).title_zh
+const flow=diagnosticFlow(nodes,bank),key=(nc?'ify':'cie')+'.practice.v2'
+const status={pass:'首题通过',shaky:'需巩固',weak:'优先复习'}
+let db={history:[]},view='',selected=nc?'M09':'MAT03',sub='',query='',outline='near'
+try{let x=JSON.parse(localStorage.getItem(key));if(Array.isArray(x?.history))db=x}catch{}
+function save(){try{localStorage.setItem(key,JSON.stringify(db))}catch{$('#notice').textContent='浏览器未允许保存，当前进度仅在本页有效。'}}
+const params=new URLSearchParams(location.search)
+if(nodes.has(params.get('topic')))selected=params.get('topic')
+const button=(id,label)=>`<button data-id="${id}">${E(label||title(id))}</button>`
+const startButton=(id,label='开始诊断')=>`<button class="primary" data-start="${id}">${label} →</button>`
+const paperUI=nc?null:makePapers({$,E,app,nodes,papers,title,start,params})
+function focus(){app.focus({preventScroll:true});window.scrollTo(0,0)}
+function frame(name){
+  view=name
+  document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===view)))
+  $('#resume').innerHTML=db.session&&name!=='quiz'?`<div class="continue"><span>上次做到「${E(title(db.session.queue[0]))}」</span><button data-resume>继续答题 →</button></div>`:''
+}
+function go(name){
+  if(name==='papers'&&paperUI){frame('papers');paperUI.open()}
+  else if(name==='history')historyView()
+  else topics()
+  focus()
+}
+function start(ids,origin='',source=null){
+  if(db.session&&!confirm('开始新诊断将替换尚未完成的一次答题。继续吗？'))return
+  db.session=flow.create(ids,origin)
+  if(source)db.session.source=source
+  quiz()
+}
+function candidates(){
+  const q=query.toLowerCase().trim()
+  return atlas.concepts.filter(c=>(!sub||c.subjects.includes(sub))&&[c.id,c.title_zh,c.title_en,...c.aliases,c.module].join(' ').toLowerCase().includes(q))
+}
+function topics(){
+ frame('topic')
+ const subjects=[...new Set(atlas.concepts.flatMap(c=>c.subjects))]
+ app.innerHTML=`<div class="intro"><div><small>${nc?'NCUK IFY':'CIE · AS & A LEVEL'} / 学习诊断</small><h1>从一个知识点开始</h1><p>先做一道应用题。答错后换题确认，两次都错再往前查。</p></div><div class="numbers"><b>${nodes.size}</b> 个主题　<b>${nodes.size*2}</b> 道原创题</div></div>
+ <div class="columns"><aside class="panel">
+ <div class="filters"><select id="sub" aria-label="选学科"><option value="">全部学科</option>${subjects.map(s=>`<option ${sub===s?'selected':''}>${E(s)}</option>`).join('')}</select><input type="search" id="query" aria-label="找知识点" value="${E(query)}" placeholder="搜索主题、英文或编号"></div>
+ <div class="row count"></div><div id="list"></div></aside><section id="info"></section></div>`
+ $('#sub').onchange=e=>{sub=e.target.value;query='';$('#query').value='';list()}
+ $('#query').oninput=e=>{query=e.target.value;list()}
+ list()
+}
+function list(){
+ const arr=candidates()
+ $('.count').innerHTML=`<span>${arr.length} 个主题</span>${arr.length>1?'<button data-multi>测这组主题</button>':''}`
+ $('#list').innerHTML=arr.map(n=>`<button data-id="${n.id}" aria-pressed="${selected===n.id}"><strong>${E(n.title_zh)}</strong><small>${E(n.id)} · ${E(n.title_en||n.subject)}</small></button>`).join('')
+ if(!arr.length){$('#info').innerHTML='<div class="panel">没有匹配的主题，请换个关键词。</div>';return}
+ if(!arr.some(n=>n.id===selected)){selected=arr[0].id;$('#list button').setAttribute('aria-pressed','true')}
+ const active=$('#list [aria-pressed=true]'),box=$('#list')
+ if(active){
+   const dy=active.getBoundingClientRect().top-box.getBoundingClientRect().top
+   if(dy<0||dy+active.offsetHeight>box.clientHeight)box.scrollTop+=dy-(box.clientHeight-active.offsetHeight)/2
+ }
+ info()
+}
+function pick(id){
+ selected=id
+ if(!candidates().some(n=>n.id===id)){sub='';query=''}
+ if(view!=='topic')go('topic')
+ else {$('#sub').value=sub;$('#query').value=query;list()}
+ $('#list [aria-pressed=true]')?.scrollIntoView({block:'nearest'})
+ if(matchMedia('(max-width:750px)').matches)$('#info').scrollIntoView({block:'start'})
+}
+function info(){
+ const n=nodes.get(selected),ps=n.prerequisite_ids,after=atlas.concepts.filter(x=>x.prerequisite_ids.includes(selected)).map(x=>x.id)
+ const refs=nc?[n.module]:atlas.occurrences.filter(o=>n.occurrence_ids.includes(o.id)&&o.stage.startsWith('CIE')).map(o=>o.position_label)
+ const related=paperUI?.related(selected)||''
+ $('#info').innerHTML=`<div class="panel"><small>${E(n.subject)}　/　${E(n.id)}</small><h2>${E(n.title_zh)}</h2><p>${E(n.title_en)}</p><p>${E(n.definition)}</p>
+ <div class="tools">${startButton(n.id)}<a href="${nc?'../?topic='+n.id+'#atlas':'../#'+n.id}">查看课程对照 ↗</a></div>
+ <details><summary>课程定位 · ${refs.length}</summary>${refs.map(t=>`<p>${E(t)}</p>`).join('')}</details></div>${related}
+ <div class="panel"><div class="row"><h3>先修关系</h3><button data-expand>${outline==='near'?'展开全部先修':'只看相邻主题'}</button></div>
+ <p class="hint">${outline==='all'?'每行箭头从先修点指向后续主题。':'从上往下读。'}点击主题可切换目标。</p><div id="network"></div>
+ <div class="stop">${E(title(n.id))}</div><div class="down">↓　后续可以学</div><div class="tools">${after.map(i=>button(i)).join('')||'图中暂无后续主题'}</div></div>`
+ const block=(ids,d)=>ids.length?`<div class="links">${ids.map(i=>button(i)).join('')}</div><div class="down">↓　${d?'为下方主题打基础':'直接先修'}</div>`:''
+ const levels=[]
+ function visit(id,d){if(levels.some((a,j)=>j>=d&&a?.has(id)))return;levels.forEach(a=>a.delete(id));(levels[d]??=new Set()).add(id);if(outline==='all')nodes.get(id).prerequisite_ids.forEach(i=>visit(i,d+1))}
+ ps.forEach(i=>visit(i,0))
+ $('#network').innerHTML=levels.map((a,d)=>block([...a],d)).reverse().join('')||'<p class="hint">本图尚未标注更早的先修点。</p>'
+ if(outline==='all'){
+  const ids=[...[...levels].reverse().flatMap(a=>[...a]),n.id]
+  $('#network').innerHTML=`<div class="edges">${ids.filter(i=>nodes.get(i).prerequisite_ids.length).map(i=>`<div class="edge"><div>${nodes.get(i).prerequisite_ids.map(p=>button(p)).join('')}</div><span>→</span>${button(i)}</div>`).join('')||'本图尚未标注更早的先修点。'}</div>`
+ }
+}
+function quiz(){
+ frame('quiz')
+ const s=db.session,q=flow.show(s),last=s.feedback?s.log.at(-1):null
+ save()
+ const correct=last?.choice===0
+ app.innerHTML=`<section class="sheet"><div class="row"><small>原创诊断 · 第 ${s.log.length+(last?0:1)} 题</small><button data-view="topic">暂停并返回</button></div>
+ <p class="hint">${E(s.origin)} ${s.targets.includes(q.id)?'目标主题':'先修回查'} · ${E(title(q.id))} · ${s.round?'基础确认':'应用题'}</p>
+ <h2>${E(q.prompt)}</h2>
+ <div class="choices">${q.answers.map((text,i)=>`<button data-answer="${i}" ${last?'disabled':''} class="${last?(s.order[i]===0?'correct':s.order[i]===last.choice?'wrong':''):''}"><b>${'ABC'[i]}</b>${E(text)}</button>`).join('')}</div>
+ ${!last?'<button data-answer="-1">暂时不会</button>':`<div class="feedback ${correct?'yes':''}" role="status"><strong>${correct?(q.round?'确认题答对，建议再巩固':'答对了'):(q.round?'两题均未通过':last.choice<0?'已记为暂时不会':'这次答错了')}</strong>
+ <p>正确选项为 ${E(q.solution)}</p><p>${E(q.why)}</p>
+ <button class="primary" data-next>${!correct&&!s.round?'做一道确认题':(!correct&&nodes.get(q.id).prerequisite_ids.some(i=>!s.results[i]))?'回查先修':s.queue.length>1?'下一题':'查看结果'} →</button></div>`}
+ </section>`
+ focus()
+}
+function result(s){
+ frame('result')
+ const {weak,shaky,pass,roots,path}=flow.report(s)
+ app.innerHTML=`<section class="sheet">
+ <small>本次诊断　/　${new Date(s.date).toLocaleDateString('zh-CN')}</small>
+ <h1>${path.length?'建议从「'+E(title(path[0]))+'」复习':'本轮短测已通过'}</h1>
+ <p>${E(s.origin)}　共答 ${s.log.length} 题，首题通过 ${pass.length} 项，需巩固 ${shaky.length} 项，优先复习 ${weak.length} 项。</p>
+ <p class="hint">只记录实际作答的主题。未测的先修点没有判为掌握。</p>
+ ${s.source&&paperUI?paperUI.returnLinks(s.source):''}
+ ${roots.length?`<h3>本次追到的薄弱起点</h3><div class="tools">${roots.map(k=>button(k)).join('')}</div><p class="hint">这些主题两次作答都未通过，目前没有测出更早的连续薄弱点。</p>`:''}
+ ${path.length?`<h3>复习顺序</h3><ol>${path.map(i=>`<li>${button(i)}　${status[s.results[i]]}<p>${E(nodes.get(i).definition)}</p></li>`).join('')}</ol>`:''}
+ <h3>逐题回看</h3>${s.log.map((x,i)=>{const a=bank[x.id][x.round];return `<details><summary>${i+1} · ${x.choice===0?'答对':x.choice===-1?'未作答':'答错'} · ${E(title(x.id))}</summary><p>${E(a[0])}</p><p>你的答案　${E(x.choice===-1?'暂时不会':a[x.choice+1])}</p><p>参考答案　${E(a[1])}</p><p>${E(a[4])}</p></details>`}).join('')}
+ <div class="tools">${startButton((path.length?path:s.targets).join(','),'重新练习')}<button data-print>打印报告</button><button data-export>导出记录</button><button data-view="history">我的复习</button></div></section>`
+ app.querySelector('[data-export]').onclick=()=>{
+  const a=document.createElement('a')
+  a.href=URL.createObjectURL(new Blob([JSON.stringify({date:s.date,source:s.origin,paper:s.source,items:s.log.map(x=>({...x,topic:title(x.id),prompt:bank[x.id][x.round][0],response:x.choice<0?'暂时不会':bank[x.id][x.round][x.choice+1],correct:x.choice===0})),results:s.results,review:path},null,2)],{type:'application/json'}))
+  a.download='review-'+s.date+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500)
+ }
+ focus()
+}
+function historyView(){
+ frame('history')
+ const latest={}
+ for(const s of db.history)for(const [id,r] of Object.entries(s.results))latest[id]??=r
+ const ids=Object.keys(latest).filter(i=>latest[i]!=='pass')
+ app.innerHTML=`<section class="sheet"><small>本机记录 · 最近 30 次</small><h1>我的复习</h1>
+ ${ids.length?`<h3>按各主题最近一次表现</h3><div class="tools">${ids.map(i=>button(i,title(i)+' · '+status[latest[i]])).join('')}</div>${startButton(ids.join(','),'一起复测')}`:'<p>当前没有待巩固的短测记录。</p>'}
+ <h3>诊断报告</h3>${db.history.map((s,i)=>`<button class="record" data-report="${i}"><span>${E(s.origin||title(s.targets[0]))} · ${s.log.length} 题</span><small>${new Date(s.date).toLocaleString('zh-CN')}</small></button>`).join('')||'<p>完成一次诊断后，这里会保留答题过程与解析。</p>'}
+ <div class="tools"><button data-view="topic">选择知识点</button>${db.history.length||db.session?'<button data-clear>清空本机诊断记录</button>':''}</div></section>`
+}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button')
+ if(!b||b.disabled)return
+ const d=b.dataset
+ if(d.view)go(d.view)
+ else if(d.id)pick(d.id)
+ else if(d.start)start(d.start.split(','))
+ else if('multi'in d)start(candidates().map(c=>c.id),sub||'所选主题')
+ else if('resume'in d)quiz()
+ else if('expand'in d){outline=outline==='near'?'all':'near';info()}
+ else if('answer'in d&&db.session){flow.answer(db.session,+d.answer);quiz()}
+ else if('next'in d&&db.session){
+  const s=db.session;flow.advance(s)
+  if(s.queue.length)quiz()
+  else{delete db.session;db.history.unshift(s);db.history=db.history.slice(0,30);save();result(s)}
+ }
+ else if('report'in d)result(db.history[d.report])
+ else if('print'in d){
+  const folded=[...app.querySelectorAll('details:not([open])')]
+  folded.forEach(el=>el.open=true)
+  window.addEventListener('afterprint',()=>folded.forEach(el=>el.open=false),{once:true})
+  window.print()
+ }
+ else if('clear'in d&&confirm('清空此课程在本浏览器的诊断历史和未完成进度？')){db={history:[]};save();historyView()}
+ else if(paperUI&&paperUI.route(b)){frame('papers');focus()}
+})
+go(nc||params.has('topic')?'topic':'papers')
+})().catch(err=>{console.error(err);document.getElementById('app').textContent='课程资料暂时没有加载完成，请检查网络后刷新页面。'})
